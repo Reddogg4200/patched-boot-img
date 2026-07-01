@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Home Sentinel</title>
+<style>
+  body { font-family: system-ui, sans-serif; background: #111; color: #eee; margin: 0; padding: 1.5rem; }
+  h1 { font-size: 1.1rem; font-weight: 600; color: #9fd; margin-bottom: 1rem; }
+  .status { font-size: 0.85rem; margin-bottom: 1rem; }
+  .status.online { color: #6f6; }
+  .status.offline { color: #f66; }
+  #chartdiv { width: 100%; height: 420px; }
+</style>
+<script src="https://cdn.amcharts.com/lib/5/index.js"
+  integrity="sha384-Yhg+ebXf/dnPUVyj2PdQTPWV0i4msiVYVT5Mz5dORKBXh5wrhg/vFmyrMUNvBzVR"
+  crossorigin="anonymous"></script>
+<script src="https://cdn.amcharts.com/lib/5/xy.js"
+  integrity="sha384-s2P8Di3xDu/oUFanxRV2GJcXMudRO/Q5v7bnfOAyzdcWj1j59d4F1CvtlkZC0ZrJ"
+  crossorigin="anonymous"></script>
+<script src="https://cdn.amcharts.com/lib/5/themes/Dark.js"
+  integrity="sha384-otQrJ2NtPYuPjZOB8hhiAPzaBua/gotdQH2JEzI6ss53TevFn2hTmQWH3T5c5sWl"
+  crossorigin="anonymous"></script>
+</head>
+<body>
+  <h1>Home Sentinel</h1>
+  <div id="status" class="status">connecting…</div>
+  <div id="chartdiv"></div>
+
+  <script>
+    am5.ready(function () {
+      const root = am5.Root.new("chartdiv");
+      root.setThemes([am5themes_Dark.new(root)]);
+
+      const chart = root.container.children.push(
+        am5xy.XYChart.new(root, {
+          panX: true,
+          panY: false,
+          wheelX: "panX",
+          wheelY: "zoomX",
+          pinchZoomX: true,
+        })
+      );
+
+      const xAxis = chart.xAxes.push(
+        am5xy.DateAxis.new(root, {
+          maxDeviation: 0.2,
+          baseInterval: { timeUnit: "second", count: 2 },
+          renderer: am5xy.AxisRendererX.new(root, {}),
+        })
+      );
+
+      const yAxis = chart.yAxes.push(
+        am5xy.ValueAxis.new(root, {
+          renderer: am5xy.AxisRendererY.new(root, {}),
+        })
+      );
+
+      function makeSeries(name, field, color) {
+        const series = chart.series.push(
+          am5xy.LineSeries.new(root, {
+            name,
+            xAxis,
+            yAxis,
+            valueYField: field,
+            valueXField: "timestamp",
+            stroke: color,
+            tooltip: am5.Tooltip.new(root, { labelText: "{name}: {valueY}" }),
+          })
+        );
+        series.strokes.template.setAll({ strokeWidth: 2 });
+        return series;
+      }
+
+      const cpuSeries = makeSeries("CPU load", "cpuLoad", am5.color(0x4fd1c5));
+      const memSeries = makeSeries("Memory %", "memUsedPct", am5.color(0xf6ad55));
+      const pingSeries = makeSeries("Ping (ms)", "pingMs", am5.color(0x9f7aea));
+
+      chart.set("cursor", am5xy.XYCursor.new(root, { behavior: "zoomX" }));
+      chart.children.unshift(am5.Legend.new(root, { centerX: am5.p50, x: am5.p50 }));
+
+      // Keep a local copy of all points so we can recompute zoomToValues bounds correctly
+      let allData = [];
+
+      function isValidMetric(p) {
+        return (
+          p !== null &&
+          typeof p === "object" &&
+          typeof p.timestamp === "number" &&
+          isFinite(p.timestamp) &&
+          typeof p.cpuLoad === "number" &&
+          isFinite(p.cpuLoad) &&
+          typeof p.memUsedPct === "number" &&
+          isFinite(p.memUsedPct) &&
+          typeof p.pingMs === "number" &&
+          isFinite(p.pingMs)
+        );
+      }
+
+      function pushDataPoint(point) {
+        if (!isValidMetric(point)) return;
+        allData.push(point);
+        if (allData.length > 720) allData.shift();
+
+        cpuSeries.data.push(point);
+        memSeries.data.push(point);
+        pingSeries.data.push(point);
+
+        const minX = allData[0].timestamp;
+        const maxX = allData[allData.length - 1].timestamp;
+        xAxis.zoomToValues(minX, maxX);
+      }
+
+      function setBackfill(points) {
+        if (!Array.isArray(points)) return;
+        allData = points.filter(isValidMetric).slice(-720);
+        cpuSeries.data.setAll(allData);
+        memSeries.data.setAll(allData);
+        pingSeries.data.setAll(allData);
+        if (allData.length) {
+          xAxis.zoomToValues(allData[0].timestamp, allData[allData.length - 1].timestamp);
+        }
+      }
+
+      // --- WebSocket wiring ---
+      const statusEl = document.getElementById("status");
+      const MAX_BACKOFF_MS = 30000;
+
+      function connect(attempt) {
+        attempt = attempt || 0;
+        if (location.protocol !== "https:") {
+          console.warn("Home Sentinel: page not served over HTTPS; WebSocket traffic is unencrypted.");
+        }
+        const proto = location.protocol === "https:" ? "wss:" : "ws:";
+        const ws = new WebSocket(`${proto}//${location.host}/ws`);
+
+        ws.onopen = () => {
+          attempt = 0;
+          statusEl.textContent = "connected";
+          statusEl.className = "status online";
+        };
+
+        ws.onmessage = (evt) => {
+          let msg;
+          try {
+            msg = JSON.parse(evt.data);
+          } catch (_) {
+            return;
+          }
+          if (msg.type === "backfill") {
+            setBackfill(msg.data);
+          } else if (msg.type === "metric") {
+            pushDataPoint(msg.data);
+            if (msg.data && typeof msg.data.online === "boolean") {
+              statusEl.textContent = msg.data.online ? "online" : "device offline";
+              statusEl.className = "status " + (msg.data.online ? "online" : "offline");
+            }
+          }
+        };
+
+        ws.onclose = () => {
+          statusEl.textContent = "disconnected — retrying…";
+          statusEl.className = "status offline";
+          const delay = Math.min(1000 * Math.pow(2, attempt), MAX_BACKOFF_MS);
+          setTimeout(function () { connect(attempt + 1); }, delay);
+        };
+
+        ws.onerror = () => ws.close();
+      }
+
+      connect(0);
+
+      // Cleanup on page unload
+      window.addEventListener("beforeunload", () => {
+        root.dispose();
+      });
+    });
+  </script>
+</body>
+</html>
