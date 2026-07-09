@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Home Sentinel</title>
 <style>
   body { font-family: system-ui, sans-serif; background: #111; color: #eee; margin: 0; padding: 1.5rem; }
@@ -12,16 +13,38 @@
   .freshness { font-size: 0.75rem; color: #999; margin-bottom: 1rem; }
   .freshness.stale { color: #f6ad55; }
   .cards { display: flex; flex-wrap: wrap; gap: 0.75rem; margin-bottom: 1rem; }
-  .card { background: #1b1b1b; border: 1px solid #2a2a2a; border-radius: 6px; padding: 0.6rem 0.9rem; min-width: 110px; }
+  .card { background: #1b1b1b; border: 1px solid #2a2a2a; border-radius: 6px; padding: 0.6rem 0.9rem; min-width: 130px; transition: border-color 0.2s, box-shadow 0.2s; }
   .card .label { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.05em; color: #888; }
   .card .value { font-size: 1.35rem; font-weight: 600; font-variant-numeric: tabular-nums; }
   .card .unit { font-size: 0.8rem; font-weight: 400; color: #999; margin-left: 0.15rem; }
+  .card .stats { font-size: 0.68rem; color: #777; margin-top: 0.2rem; font-variant-numeric: tabular-nums; }
   .card.cpu .value { color: #4fd1c5; }
   .card.mem .value { color: #f6ad55; }
   .card.ping .value { color: #9f7aea; }
-  .controls { font-size: 0.85rem; margin-bottom: 1rem; display: flex; align-items: center; gap: 0.4rem; }
+  /* Threshold breach highlight */
+  .card.alert { border-color: #f66; box-shadow: 0 0 0 1px #f66 inset; }
+  .card.alert .value { color: #ff6b6b; }
+  .card .alertflag { display: none; font-size: 0.7rem; color: #ff6b6b; margin-left: 0.3rem; font-weight: 600; }
+  .card.alert .alertflag { display: inline; }
+  .controls { font-size: 0.85rem; margin-bottom: 1rem; display: flex; align-items: center; flex-wrap: wrap; gap: 0.75rem; }
+  .controls .group { display: flex; align-items: center; gap: 0.4rem; }
   .controls label { cursor: pointer; user-select: none; }
+  .controls input[type="number"] { width: 4.5rem; background: #1b1b1b; color: #eee; border: 1px solid #2a2a2a; border-radius: 4px; padding: 0.2rem 0.35rem; font: inherit; }
+  .controls button { background: #1b1b1b; color: #eee; border: 1px solid #2a2a2a; border-radius: 4px; padding: 0.3rem 0.7rem; font: inherit; cursor: pointer; }
+  .controls button:hover { border-color: #4fd1c5; }
   #chartdiv { width: 100%; height: 420px; }
+
+  /* Responsive / mobile layout */
+  @media (max-width: 600px) {
+    body { padding: 0.9rem; }
+    h1 { font-size: 1rem; }
+    .cards { gap: 0.5rem; }
+    .card { flex: 1 1 100%; min-width: 0; }
+    .controls { gap: 0.5rem; }
+    .controls .group { flex: 1 1 auto; }
+    .controls input[type="number"] { width: 3.5rem; }
+    #chartdiv { height: 300px; }
+  }
 </style>
 <script src="https://cdn.amcharts.com/lib/5/index.js"
   integrity="sha384-Yhg+ebXf/dnPUVyj2PdQTPWV0i4msiVYVT5Mz5dORKBXh5wrhg/vFmyrMUNvBzVR"
@@ -32,6 +55,9 @@
 <script src="https://cdn.amcharts.com/lib/5/themes/Dark.js"
   integrity="sha384-otQrJ2NtPYuPjZOB8hhiAPzaBua/gotdQH2JEzI6ss53TevFn2hTmQWH3T5c5sWl"
   crossorigin="anonymous"></script>
+<script src="https://cdn.amcharts.com/lib/5/plugins/exporting.js"
+  integrity="sha384-yfxgxwCdTun2s0CRCfUPIqJ8/XIHTHe+Phe1y3b2bwyCeEt3Lp1u/+xMrcurnA4R"
+  crossorigin="anonymous"></script>
 </head>
 <body>
   <h1>Home Sentinel</h1>
@@ -39,23 +65,40 @@
   <div id="freshness" class="freshness">waiting for data…</div>
 
   <div class="cards">
-    <div class="card cpu">
-      <div class="label">CPU load</div>
+    <div class="card cpu" id="cpuCard">
+      <div class="label">CPU load<span class="alertflag">⚠ high</span></div>
       <div><span id="cpuVal" class="value">–</span></div>
+      <div class="stats" id="cpuStats">min – · avg – · max –</div>
     </div>
-    <div class="card mem">
-      <div class="label">Memory</div>
+    <div class="card mem" id="memCard">
+      <div class="label">Memory<span class="alertflag">⚠ high</span></div>
       <div><span id="memVal" class="value">–</span><span class="unit">%</span></div>
+      <div class="stats" id="memStats">min – · avg – · max –</div>
     </div>
-    <div class="card ping">
-      <div class="label">Ping</div>
+    <div class="card ping" id="pingCard">
+      <div class="label">Ping<span class="alertflag">⚠ high</span></div>
       <div><span id="pingVal" class="value">–</span><span class="unit">ms</span></div>
+      <div class="stats" id="pingStats">min – · avg – · max –</div>
     </div>
   </div>
 
   <div class="controls">
-    <input type="checkbox" id="followLive" checked />
-    <label for="followLive">Follow live</label>
+    <div class="group">
+      <input type="checkbox" id="followLive" checked />
+      <label for="followLive">Follow live</label>
+    </div>
+    <div class="group">
+      <label for="cpuThresh">CPU &gt;</label>
+      <input type="number" id="cpuThresh" value="85" min="0" step="1" />
+      <label for="memThresh">Mem &gt;</label>
+      <input type="number" id="memThresh" value="90" min="0" step="1" />
+      <label for="pingThresh">Ping &gt;</label>
+      <input type="number" id="pingThresh" value="200" min="0" step="1" />
+    </div>
+    <div class="group">
+      <button type="button" id="exportCsv">Export CSV</button>
+      <button type="button" id="exportPng">Export PNG</button>
+    </div>
   </div>
 
   <div id="chartdiv"></div>
@@ -133,10 +176,51 @@
       const STALE_AFTER_MS = 10000;
       let lastUpdateWall = null;
 
+      // Per-metric config: card element, stats element, threshold input, formatter.
+      const metrics = [
+        { field: "cpuLoad", valEl: cpuValEl, cardEl: document.getElementById("cpuCard"),
+          statsEl: document.getElementById("cpuStats"), threshEl: document.getElementById("cpuThresh"),
+          fmt: (v) => v.toFixed(1) },
+        { field: "memUsedPct", valEl: memValEl, cardEl: document.getElementById("memCard"),
+          statsEl: document.getElementById("memStats"), threshEl: document.getElementById("memThresh"),
+          fmt: (v) => v.toFixed(1) },
+        { field: "pingMs", valEl: pingValEl, cardEl: document.getElementById("pingCard"),
+          statsEl: document.getElementById("pingStats"), threshEl: document.getElementById("pingThresh"),
+          fmt: (v) => Math.round(v).toString() },
+      ];
+
       function updateReadout(point) {
-        cpuValEl.textContent = point.cpuLoad.toFixed(1);
-        memValEl.textContent = point.memUsedPct.toFixed(1);
-        pingValEl.textContent = Math.round(point.pingMs);
+        for (const m of metrics) {
+          const v = point[m.field];
+          m.valEl.textContent = m.fmt(v);
+          const thresh = parseFloat(m.threshEl.value);
+          const breached = isFinite(thresh) && v > thresh;
+          m.cardEl.classList.toggle("alert", breached);
+        }
+      }
+
+      // Recompute min/avg/max over the retained buffer for each metric card.
+      function updateStats() {
+        if (!allData.length) return;
+        for (const m of metrics) {
+          let min = Infinity, max = -Infinity, sum = 0;
+          for (const p of allData) {
+            const v = p[m.field];
+            if (v < min) min = v;
+            if (v > max) max = v;
+            sum += v;
+          }
+          const avg = sum / allData.length;
+          m.statsEl.textContent =
+            "min " + m.fmt(min) + " · avg " + m.fmt(avg) + " · max " + m.fmt(max);
+        }
+      }
+
+      // Re-evaluate alerts against the latest point when a threshold changes.
+      for (const m of metrics) {
+        m.threshEl.addEventListener("change", () => {
+          if (allData.length) updateReadout(allData[allData.length - 1]);
+        });
       }
 
       function refreshFreshness() {
@@ -158,6 +242,47 @@
         xAxis.zoomToValues(allData[0].timestamp, allData[allData.length - 1].timestamp);
       }
       followLiveEl.addEventListener("change", followIfEnabled);
+
+      // --- Export current view (CSV + PNG) ---
+      const exporting = am5plugins_exporting.Exporting.new(root, {
+        filePrefix: "home-sentinel",
+      });
+
+      // The currently visible time window (respects pan/zoom); falls back to
+      // the full retained buffer when nothing is zoomed.
+      function visibleRange() {
+        const min = xAxis.getPrivate("selectionMin");
+        const max = xAxis.getPrivate("selectionMax");
+        if (typeof min === "number" && typeof max === "number") return [min, max];
+        if (allData.length) return [allData[0].timestamp, allData[allData.length - 1].timestamp];
+        return null;
+      }
+
+      function exportCsv() {
+        const range = visibleRange();
+        if (!range) return;
+        const [min, max] = range;
+        const rows = allData.filter((p) => p.timestamp >= min && p.timestamp <= max);
+        const header = "timestamp,iso_time,cpuLoad,memUsedPct,pingMs";
+        const lines = rows.map((p) =>
+          [p.timestamp, new Date(p.timestamp).toISOString(), p.cpuLoad, p.memUsedPct, p.pingMs].join(",")
+        );
+        const csv = [header].concat(lines).join("\n");
+        const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "home-sentinel-" + new Date().toISOString().replace(/[:.]/g, "-") + ".csv";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+      }
+
+      document.getElementById("exportCsv").addEventListener("click", exportCsv);
+      document.getElementById("exportPng").addEventListener("click", function () {
+        exporting.download("png");
+      });
 
       function isValidMetric(p) {
         return (
@@ -192,6 +317,7 @@
         }
 
         updateReadout(point);
+        updateStats();
         lastUpdateWall = Date.now();
         refreshFreshness();
         followIfEnabled();
@@ -205,6 +331,7 @@
         pingSeries.data.setAll(allData);
         if (allData.length) {
           updateReadout(allData[allData.length - 1]);
+          updateStats();
           lastUpdateWall = Date.now();
           refreshFreshness();
           followIfEnabled();
