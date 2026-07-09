@@ -6,9 +6,21 @@
 <style>
   body { font-family: system-ui, sans-serif; background: #111; color: #eee; margin: 0; padding: 1.5rem; }
   h1 { font-size: 1.1rem; font-weight: 600; color: #9fd; margin-bottom: 1rem; }
-  .status { font-size: 0.85rem; margin-bottom: 1rem; }
+  .status { font-size: 0.85rem; margin-bottom: 0.25rem; }
   .status.online { color: #6f6; }
   .status.offline { color: #f66; }
+  .freshness { font-size: 0.75rem; color: #999; margin-bottom: 1rem; }
+  .freshness.stale { color: #f6ad55; }
+  .cards { display: flex; flex-wrap: wrap; gap: 0.75rem; margin-bottom: 1rem; }
+  .card { background: #1b1b1b; border: 1px solid #2a2a2a; border-radius: 6px; padding: 0.6rem 0.9rem; min-width: 110px; }
+  .card .label { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.05em; color: #888; }
+  .card .value { font-size: 1.35rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .card .unit { font-size: 0.8rem; font-weight: 400; color: #999; margin-left: 0.15rem; }
+  .card.cpu .value { color: #4fd1c5; }
+  .card.mem .value { color: #f6ad55; }
+  .card.ping .value { color: #9f7aea; }
+  .controls { font-size: 0.85rem; margin-bottom: 1rem; display: flex; align-items: center; gap: 0.4rem; }
+  .controls label { cursor: pointer; user-select: none; }
   #chartdiv { width: 100%; height: 420px; }
 </style>
 <script src="https://cdn.amcharts.com/lib/5/index.js"
@@ -24,6 +36,28 @@
 <body>
   <h1>Home Sentinel</h1>
   <div id="status" class="status">connecting…</div>
+  <div id="freshness" class="freshness">waiting for data…</div>
+
+  <div class="cards">
+    <div class="card cpu">
+      <div class="label">CPU load</div>
+      <div><span id="cpuVal" class="value">–</span></div>
+    </div>
+    <div class="card mem">
+      <div class="label">Memory</div>
+      <div><span id="memVal" class="value">–</span><span class="unit">%</span></div>
+    </div>
+    <div class="card ping">
+      <div class="label">Ping</div>
+      <div><span id="pingVal" class="value">–</span><span class="unit">ms</span></div>
+    </div>
+  </div>
+
+  <div class="controls">
+    <input type="checkbox" id="followLive" checked />
+    <label for="followLive">Follow live</label>
+  </div>
+
   <div id="chartdiv"></div>
 
   <script>
@@ -49,13 +83,22 @@
         })
       );
 
-      const yAxis = chart.yAxes.push(
+      // Percent axis (0–100) for CPU load and memory usage.
+      const pctAxis = chart.yAxes.push(
         am5xy.ValueAxis.new(root, {
           renderer: am5xy.AxisRendererY.new(root, {}),
         })
       );
 
-      function makeSeries(name, field, color) {
+      // Ping is measured in milliseconds on a scale unrelated to the
+      // percentage metrics, so it gets its own axis on the opposite side.
+      const pingAxis = chart.yAxes.push(
+        am5xy.ValueAxis.new(root, {
+          renderer: am5xy.AxisRendererY.new(root, { opposite: true }),
+        })
+      );
+
+      function makeSeries(name, field, color, yAxis, tooltipText) {
         const series = chart.series.push(
           am5xy.LineSeries.new(root, {
             name,
@@ -64,22 +107,57 @@
             valueYField: field,
             valueXField: "timestamp",
             stroke: color,
-            tooltip: am5.Tooltip.new(root, { labelText: "{name}: {valueY}" }),
+            tooltip: am5.Tooltip.new(root, { labelText: tooltipText }),
           })
         );
         series.strokes.template.setAll({ strokeWidth: 2 });
         return series;
       }
 
-      const cpuSeries = makeSeries("CPU load", "cpuLoad", am5.color(0x4fd1c5));
-      const memSeries = makeSeries("Memory %", "memUsedPct", am5.color(0xf6ad55));
-      const pingSeries = makeSeries("Ping (ms)", "pingMs", am5.color(0x9f7aea));
+      const cpuSeries = makeSeries("CPU load", "cpuLoad", am5.color(0x4fd1c5), pctAxis, "{name}: {valueY}");
+      const memSeries = makeSeries("Memory %", "memUsedPct", am5.color(0xf6ad55), pctAxis, "{name}: {valueY}%");
+      const pingSeries = makeSeries("Ping (ms)", "pingMs", am5.color(0x9f7aea), pingAxis, "{name}: {valueY} ms");
 
       chart.set("cursor", am5xy.XYCursor.new(root, { behavior: "zoomX" }));
       chart.children.unshift(am5.Legend.new(root, { centerX: am5.p50, x: am5.p50 }));
 
       // Keep a local copy of all points so we can recompute zoomToValues bounds correctly
       let allData = [];
+
+      // --- Live readout + freshness ---
+      const cpuValEl = document.getElementById("cpuVal");
+      const memValEl = document.getElementById("memVal");
+      const pingValEl = document.getElementById("pingVal");
+      const freshnessEl = document.getElementById("freshness");
+      const followLiveEl = document.getElementById("followLive");
+      const STALE_AFTER_MS = 10000;
+      let lastUpdateWall = null;
+
+      function updateReadout(point) {
+        cpuValEl.textContent = point.cpuLoad.toFixed(1);
+        memValEl.textContent = point.memUsedPct.toFixed(1);
+        pingValEl.textContent = Math.round(point.pingMs);
+      }
+
+      function refreshFreshness() {
+        if (lastUpdateWall === null) return;
+        const ageMs = Date.now() - lastUpdateWall;
+        const stale = ageMs > STALE_AFTER_MS;
+        const secs = Math.round(ageMs / 1000);
+        freshnessEl.textContent = stale
+          ? "no data for " + secs + "s — stream may be stalled"
+          : "updated " + secs + "s ago";
+        freshnessEl.className = "freshness" + (stale ? " stale" : "");
+      }
+      setInterval(refreshFreshness, 1000);
+
+      // Only snap the view to the latest data while "Follow live" is enabled,
+      // so users can freely pan/zoom into history without being yanked back.
+      function followIfEnabled() {
+        if (!followLiveEl.checked || !allData.length) return;
+        xAxis.zoomToValues(allData[0].timestamp, allData[allData.length - 1].timestamp);
+      }
+      followLiveEl.addEventListener("change", followIfEnabled);
 
       function isValidMetric(p) {
         return (
@@ -99,15 +177,24 @@
       function pushDataPoint(point) {
         if (!isValidMetric(point)) return;
         allData.push(point);
-        if (allData.length > 720) allData.shift();
 
         cpuSeries.data.push(point);
         memSeries.data.push(point);
         pingSeries.data.push(point);
 
-        const minX = allData[0].timestamp;
-        const maxX = allData[allData.length - 1].timestamp;
-        xAxis.zoomToValues(minX, maxX);
+        // Cap retained history so the local buffer and the chart series data
+        // stay bounded over long-running sessions.
+        while (allData.length > 720) {
+          allData.shift();
+          cpuSeries.data.removeIndex(0);
+          memSeries.data.removeIndex(0);
+          pingSeries.data.removeIndex(0);
+        }
+
+        updateReadout(point);
+        lastUpdateWall = Date.now();
+        refreshFreshness();
+        followIfEnabled();
       }
 
       function setBackfill(points) {
@@ -117,7 +204,10 @@
         memSeries.data.setAll(allData);
         pingSeries.data.setAll(allData);
         if (allData.length) {
-          xAxis.zoomToValues(allData[0].timestamp, allData[allData.length - 1].timestamp);
+          updateReadout(allData[allData.length - 1]);
+          lastUpdateWall = Date.now();
+          refreshFreshness();
+          followIfEnabled();
         }
       }
 
