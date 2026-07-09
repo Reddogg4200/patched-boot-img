@@ -12,6 +12,8 @@
   .status.offline { color: #f66; }
   .freshness { font-size: 0.75rem; color: #999; margin-bottom: 1rem; }
   .freshness.stale { color: #f6ad55; }
+  .pausebadge { font-size: 0.75rem; color: #f6ad55; margin: -0.5rem 0 1rem; }
+  .pausebadge[hidden] { display: none; }
   .cards { display: flex; flex-wrap: wrap; gap: 0.75rem; margin-bottom: 1rem; }
   .card { background: #1b1b1b; border: 1px solid #2a2a2a; border-radius: 6px; padding: 0.6rem 0.9rem; min-width: 130px; transition: border-color 0.2s, box-shadow 0.2s; }
   .card .label { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.05em; color: #888; }
@@ -63,6 +65,7 @@
   <h1>Home Sentinel</h1>
   <div id="status" class="status">connecting…</div>
   <div id="freshness" class="freshness">waiting for data…</div>
+  <div id="pauseBadge" class="pausebadge" hidden>⏸ paused — tab hidden, buffering data</div>
 
   <div class="cards">
     <div class="card cpu" id="cpuCard">
@@ -302,6 +305,16 @@
       function pushDataPoint(point) {
         if (!isValidMetric(point)) return;
         allData.push(point);
+        lastUpdateWall = Date.now();
+
+        // When the tab is hidden, keep collecting data but skip the costly
+        // chart/DOM work; a single resync happens on return (see below).
+        if (document.hidden) {
+          bufferedWhileHidden++;
+          if (allData.length > 720) allData = allData.slice(-720);
+          pendingResync = true;
+          return;
+        }
 
         cpuSeries.data.push(point);
         memSeries.data.push(point);
@@ -318,10 +331,44 @@
 
         updateReadout(point);
         updateStats();
-        lastUpdateWall = Date.now();
         refreshFreshness();
         followIfEnabled();
       }
+
+      // Rebuild the chart series from the buffer in one pass. Used on backfill
+      // and when the tab becomes visible again after buffering while hidden.
+      function resyncChart() {
+        cpuSeries.data.setAll(allData);
+        memSeries.data.setAll(allData);
+        pingSeries.data.setAll(allData);
+        if (allData.length) {
+          updateReadout(allData[allData.length - 1]);
+          updateStats();
+          followIfEnabled();
+        }
+        refreshFreshness();
+      }
+
+      let pendingResync = false;
+      let bufferedWhileHidden = 0;
+      const pauseBadgeEl = document.getElementById("pauseBadge");
+
+      document.addEventListener("visibilitychange", () => {
+        pauseBadgeEl.hidden = !document.hidden;
+        if (document.hidden) {
+          bufferedWhileHidden = 0;
+          return;
+        }
+        if (pendingResync) {
+          pendingResync = false;
+          resyncChart();
+        }
+        console.info(
+          "[home-sentinel] tab visible — flushed " +
+            bufferedWhileHidden +
+            " buffered point(s)"
+        );
+      });
 
       function setBackfill(points) {
         if (!Array.isArray(points)) return;
